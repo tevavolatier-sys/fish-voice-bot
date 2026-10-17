@@ -162,6 +162,8 @@ export interface WelcomeLog {
   status?: "sent" | "late" | "error" | "control";
   /** Secondes entre l'abonnement et l'envoi (ou l'abandon) */
   elapsedSec?: number;
+  /** Retard du webhook OnlyFansAPI : réception − heure d'abonnement (s) */
+  webhookLagSec?: number;
   /** Renvoi manuel depuis l'interface */
   manual?: boolean;
   /** Selfie avec le prénom joint : par l'IA ou en texte (secours) */
@@ -536,7 +538,7 @@ export async function handleNewSub(
   fanId: string,
   displayName: string,
   username = "",
-  opts: { subscribedAt?: number; force?: boolean; account?: OfAccount } = {}
+  opts: { subscribedAt?: number; webhookLagSec?: number; force?: boolean; account?: OfAccount } = {}
 ): Promise<void> {
   const a = opts.account ?? (await resolveAccount(accountId));
   if (!a) return;
@@ -565,6 +567,7 @@ export async function handleNewSub(
     ok: false,
     status: "error",
     manual: opts.force || undefined,
+    webhookLagSec: opts.webhookLagSec,
   };
   const tooLate = () => !opts.force && elapsed() > s.maxDelaySec;
   // Test A/B/C : vocal seul / rien / vocal + selfie. Groupe « rien » → on n'envoie rien (sauf renvoi manuel)

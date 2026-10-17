@@ -86,8 +86,11 @@ export async function POST(req: Request): Promise<Response> {
     const rawAt = p?.createdAt ?? p?.user?.subscribedOnData?.subscribeAt;
     const parsed = rawAt ? Date.parse(String(rawAt)) : NaN;
     const age = Date.now() - parsed;
-    const subscribedAt = Number.isFinite(parsed) && age > -60_000 && age < 10 * 60_000 ? parsed : Date.now();
-    if (fan.id) waitUntil(handleNewSub(acctOf(), fan.id, fan.name, fan.username, { subscribedAt }));
+    // Webhook en retard (OnlyFansAPI) : on garde la VRAIE heure d'abonnement, même ancienne,
+    // pour que la limite « trop tard » bloque l'envoi au lieu de partir des minutes après.
+    const subscribedAt = Number.isFinite(parsed) && age > -60_000 ? parsed : Date.now();
+    const webhookLagSec = Number.isFinite(parsed) ? Math.round(age / 100) / 10 : undefined;
+    if (fan.id) waitUntil(handleNewSub(acctOf(), fan.id, fan.name, fan.username, { subscribedAt, webhookLagSec }));
   } else if (body?.event === "transactions.new") {
     // Test A/B : CA du fan (tip, PPV, extension…) dans sa fenêtre
     const p = body?.payload ?? {};

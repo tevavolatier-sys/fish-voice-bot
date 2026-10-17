@@ -879,7 +879,7 @@ function renderLog(log) {
     return \`<tr><td>\${new Date(l.at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
     <td>\${esc(l.display || l.fan)}\${l.username ? '<div class="hint">@' + esc(l.username) + "</div>" : ""}</td>
     <td>\${l.name ? esc(l.name) : '<span class="hint">repli</span>'}</td>
-    <td>\${fmtSec(l.elapsedSec)}</td>
+    <td>\${fmtSec(l.elapsedSec)}\${l.webhookLagSec != null ? '<div class="hint">reçu +' + fmtSec(l.webhookLagSec) + "</div>" : ""}</td>
     <td><span class="tag \${st}">\${TAG[st]}</span>\${l.selfie ? ' <span class="hint">+ selfie ' + (l.selfie === "ai" ? "IA" : "texte") + '</span>' : ""}\${detail ? '<div class="hint">' + detail + "</div>" : ""}\${l.selfieError ? '<div class="hint">selfie : ' + esc(l.selfieError) + "</div>" : ""}\${l.selfieNote ? '<div class="hint">selfie : ' + esc(l.selfieNote) + "</div>" : ""}</td>
     <td>\${st === "sent" ? "" : '<button class="sm" data-retry="' + i + '">' + (st === "control" ? "Envoyer quand même" : "Renvoyer") + '</button>'}</td></tr>\`;
   }).join("");
