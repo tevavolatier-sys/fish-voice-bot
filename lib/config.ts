@@ -40,7 +40,7 @@ export const MODELS: VoiceModel[] = [
   { key: "alina", name: "Alina", referenceId: "6dafffa3a0e24661b741fa8743e8246d", lang: "fr" }, // Mariette française
   { key: "livia", name: "Livia", referenceId: "342e8521b31248378fe7f68481a4886e", lang: "fr" }, // Amanda
   // 🇩🇪 Allemand
-  { key: "lena", name: "Lena", referenceId: "194b99d7c27e462ea40694cddf1f7c96", lang: "de" }, // EMILIA GERMAN
+  { key: "lena", name: "Lena", referenceId: "eae52c4a5a534b3e916703071f36b842", lang: "de" }, // Random Frau (choisie le 2026-10-18)
   { key: "skye", name: "Skye", referenceId: "REFERENCE_ID_SKYE", lang: "en" },
 ];
 
