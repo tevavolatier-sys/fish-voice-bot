@@ -61,8 +61,11 @@ export async function POST(req: Request): Promise<Response> {
     return new Response("JSON attendu", { status: 400 });
   }
 
-  // Le même webhook peut être renvoyé : on ne le traite qu'une fois
-  const key = req.headers.get("x-ofapi-idempotency-key");
+  // Le même webhook peut être renvoyé : on ne le traite qu'une fois.
+  // Pas pour les messages (des milliers par jour, traitement idempotent) : économie de requêtes Redis
+  // (limite Upstash de 500 000/mois atteinte le 24/10/2026)
+  const chatty = body?.event === "messages.sent" || body?.event === "messages.received";
+  const key = chatty ? null : req.headers.get("x-ofapi-idempotency-key");
   if (key) {
     const fresh = await getRedis().set(`ofhook:${key}`, "1", { nx: true, ex: 7 * 24 * 3600 });
     if (fresh !== "OK") return Response.json({ ok: true, duplicate: true });
@@ -138,8 +141,8 @@ export async function POST(req: Request): Promise<Response> {
       waitUntil(sameAccount(accountId).then((ok) => (ok ? recordReply(accountId, fan.id) : false)));
     }
   }
-  // Nettoyage du vault (dossiers PPV perso expirés) au passage, sans bloquer la réponse
-  waitUntil(runCleanup().catch((e) => console.error("nettoyage:", e)));
+  // Nettoyage du vault (dossiers PPV perso expirés) au passage — pas à chaque message (économie Redis)
+  if (!chatty) waitUntil(runCleanup().catch((e) => console.error("nettoyage:", e)));
   // Répondre vite : le vocal est généré et envoyé après la réponse
   return Response.json({ ok: true });
 }
