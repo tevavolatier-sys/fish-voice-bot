@@ -189,9 +189,17 @@ function parse<T>(raw: unknown): T | null {
   return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
 }
 
+// Réglages gardés 60 s en mémoire : chaque webhook OnlyFans les relisait dans Redis
+// (limite Upstash de 500 000 requêtes/mois atteinte le 24/10/2026)
+const cfgCache = new Map<string, { at: number; value: WelcomeSettings }>();
+
 export async function getWelcomeSettings(a: OfAccount = SIENNA): Promise<WelcomeSettings> {
+  const hit = cfgCache.get(a.key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.value;
   const cfg = parse<Partial<WelcomeSettings>>(await getRedis().get(cfgKey(a)));
-  return { ...defaultWelcomeSettings(a), ...(cfg ?? {}) };
+  const value = { ...defaultWelcomeSettings(a), ...(cfg ?? {}) };
+  cfgCache.set(a.key, { at: Date.now(), value });
+  return value;
 }
 
 /** Compte d'un acct_… reçu par webhook : registre, ou le compte enregistré dans les réglages de Sienna */
@@ -229,6 +237,7 @@ export async function saveWelcomeSettings(s: Partial<WelcomeSettings>, a: OfAcco
     followUpText: String(s.followUpText ?? cur.followUpText ?? "").trim().slice(0, 400) || def.followUpText,
   };
   await getRedis().set(cfgKey(a), JSON.stringify(clean));
+  cfgCache.delete(a.key);
 }
 
 export async function getChosenTake(kind: TakeKind, a: OfAccount = SIENNA): Promise<ChosenTake | null> {
