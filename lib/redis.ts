@@ -1,3 +1,4 @@
+import { withFallback } from "./redis-fallback.js";
 import { Redis } from "@upstash/redis";
 
 // L'intégration Upstash du Marketplace Vercel injecte UPSTASH_REDIS_REST_*.
@@ -16,7 +17,7 @@ export function getRedis(): Redis {
       "Variables Upstash Redis manquantes (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN)"
     );
   }
-  client = new Redis({ url, token });
+  client = withFallback(new Redis({ url, token }));
   return client;
 }
 
