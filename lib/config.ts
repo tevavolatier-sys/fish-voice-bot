@@ -39,6 +39,7 @@ export const MODELS: VoiceModel[] = [
   { key: "marie", name: "Marie", referenceId: "5efc335186f544808d99ad2ff7b0336d", lang: "fr" }, // Voix Féminine Chaleureuse
   { key: "alina", name: "Alina", referenceId: "6dafffa3a0e24661b741fa8743e8246d", lang: "fr" }, // Mariette française
   { key: "livia", name: "Livia", referenceId: "342e8521b31248378fe7f68481a4886e", lang: "fr" }, // Amanda
+  { key: "elena", name: "Elena", referenceId: "0a8247711878473294e556436bef39fb", lang: "fr" }, // Féminine (choisie le 2026-10-28)
   // 🇩🇪 Allemand
   { key: "lena", name: "Lena", referenceId: "eae52c4a5a534b3e916703071f36b842", lang: "de" }, // Random Frau (choisie le 2026-10-18)
   { key: "skye", name: "Skye", referenceId: "REFERENCE_ID_SKYE", lang: "en" },
