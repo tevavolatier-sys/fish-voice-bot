@@ -383,10 +383,13 @@ const PHONE_FX =
   // un peu de présence (2,8 kHz) comme une capsule de smartphone
   `equalizer=f=2800:width_type=o:width=1.5:g=${1.5 - 0.4 * WELCOME_DISTANCE}`;
 
+// Aucune métadonnée dans le MP3 (pas de balise ID3 « Lavf… » qui trahirait ffmpeg)
+const NO_META = ["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact", "-id3v2_version", "0", "-write_xing", "0"];
+
 function mp3Args(inp: string, out: string): string[] {
   const tempo = `atempo=${WELCOME_SPEED}`;
   if (!WELCOME_FX) {
-    return ["-y", "-hide_banner", "-i", inp, "-af", tempo, "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", out];
+    return ["-y", "-hide_banner", "-i", inp, "-af", tempo, "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", ...NO_META, out];
   }
   // souffle de pièce très léger sous tout le vocal : plus de silences « morts » entre les morceaux
   const graph =
@@ -396,7 +399,7 @@ function mp3Args(inp: string, out: string): string[] {
     `[v][n]amix=inputs=2:duration=first:dropout_transition=0,volume=2[a]`; // le ffmpeg embarqué divise par 2 (pas d'option normalize) → on compense;
   return [
     "-y", "-hide_banner", "-i", inp, "-filter_complex", graph, "-map", "[a]",
-    "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", out,
+    "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", ...NO_META, out,
   ];
 }
 
