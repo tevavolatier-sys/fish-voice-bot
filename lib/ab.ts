@@ -32,9 +32,12 @@ interface AbEntry {
  *   abc = 08/10 → : ⅓ vocal seul, ⅓ rien, ⅓ selfie seul
  *   v90 = 2e test (Teva, 14/10) : 9 fans sur 10 reçoivent le vocal, 1 sur 10 rien
  */
-export type AbTest = "abc" | "v90";
-export const AB_TESTS: AbTest[] = ["abc", "v90"];
+export type AbTest = "abc" | "v90" | "v80";
+export const AB_TESTS: AbTest[] = ["abc", "v90", "v80"];
+// v80 = 3e test (Teva, 15/11) : 8 fans sur 10 SEULEMENT le vocal avec prénom, 2 sur 10 SEULEMENT la séquence normale
+// (groupe « none » = séquence normale envoyée par lib/welcome-seq.ts)
 const key = (accountId: string, test: AbTest = "abc") => (test === "abc" ? `welcome:ab:${accountId}` : `welcome:ab:${accountId}:${test}`);
+export const isAbTest = (v: unknown): v is AbTest => v === "abc" || v === "v90" || v === "v80";
 
 function parse(raw: unknown): AbEntry | null {
   if (raw == null) return null;
@@ -45,6 +48,7 @@ function parse(raw: unknown): AbEntry | null {
 export function groupFor(fanId: string, test: AbTest = "abc"): AbGroup {
   const h = createHash("sha1").update(`welcome-ab:${fanId}`).digest();
   if (test === "v90") return h.readUInt16BE(0) % 10 === 0 ? "none" : "voice";
+  if (test === "v80") return h.readUInt16BE(0) % 10 < 2 ? "none" : "voice";
   return (["voice", "none", "selfie"] as const)[h[0] % 3];
 }
 
@@ -70,6 +74,13 @@ export async function markSent(accountId: string, fanId: string): Promise<void> 
     // Renvoi manuel à un fan « sans vocal » : il change de groupe (sinon le test serait faux)
     await r.hset(key(accountId, t), { [fanId]: JSON.stringify({ ...cur, g: cur.g === "none" ? "voice" : cur.g, s: true }) });
   }
+}
+
+/** Le fan a-t-il déjà écrit depuis son abonnement (tous tests) ? Sert à la séquence normale « seulement si pas de réponse ». */
+export async function hasReplied(accountId: string, fanId: string): Promise<boolean> {
+  const r = getRedis();
+  for (const t of AB_TESTS) if (parse(await r.hget(key(accountId, t), fanId))?.r) return true;
+  return false;
 }
 
 /** Le fan a écrit : on note sa première réponse si elle est dans les 72 h */

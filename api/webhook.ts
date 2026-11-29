@@ -52,6 +52,13 @@ import {
   recordVideo,
   resetStats,
   setIntensity,
+  getSpeed,
+  setSpeed,
+  clampSpeed,
+  getVoiceLang,
+  setVoiceLang,
+  isVoiceLangPref,
+  type VoiceLangPref,
   setLastText,
   setSelectedModel,
   setVideoSource,
@@ -114,6 +121,7 @@ import {
 import { VIDEO_HEIGHT, VIDEO_WIDTH, blackVideoFromAudio, videoSelfTest } from "../lib/video.js";
 import { directionView, visibleLength } from "../lib/direction-view.js";
 import { FishError, generateVoice, getFishCredits } from "../lib/fish.js";
+import { TranslateError, translateForVoice } from "../lib/translate.js";
 import {
   DEFAULT_INTENSITY,
   INTENSITY_LEVELS,
@@ -127,10 +135,19 @@ export const maxDuration = 60;
 // ---------- Clavier de sélection ----------
 function modelKeyboard(): InlineKeyboard {
   const kb = new InlineKeyboard();
-  ACTIVE_MODELS.forEach((m, i) => {
+  const girls = ACTIVE_MODELS.filter((m) => !m.community);
+  const community = ACTIVE_MODELS.filter((m) => m.community);
+  girls.forEach((m, i) => {
     kb.text(modelLabel(m), `voice:${m.key}`);
-    if (i % 2 === 1) kb.row();
+    if (i % 3 === 2) kb.row();
   });
+  if (community.length) {
+    kb.row().text("🌍 Community voices 👇", "noop").row();
+    community.forEach((m, i) => {
+      kb.text(`✨ ${modelLabel(m)}`, `voice:${m.key}`);
+      if (i % 3 === 2) kb.row();
+    });
+  }
   return kb;
 }
 
@@ -141,14 +158,31 @@ async function sendModelPicker(ctx: Context, intro: string): Promise<void> {
 // ---------- Clavier d'intensité ----------
 // Affiché sous chaque vocal et sous le choix de voix : le niveau actif porte un ✅.
 // `base` : clavier déjà commencé (ex. bouton 🎬 Video) auquel on ajoute les niveaux.
-const LEVEL_ICONS: Record<number, string> = { 1: "🌶", 2: "🌶🌶" };
+// Mêmes options que Reach (Teva, 28/11) : 3 tons, vitesse 0,7 à 1,4, langue du vocal (traduction), 1 ou 3 prises.
+const LEVEL_ICONS: Record<number, string> = { 1: "😏", 3: "🥵", 2: "🔥" };
+const MOODS: [number, string][] = [[1, "😏 Seductive"], [3, "🥵 Horny"], [2, "🔥 Hardcore"]];
+const SPEEDS = [0.8, 0.9, 1, 1.1, 1.2];
+const LANGS: [VoiceLangPref, string][] = [["auto", "✍️ As typed"], ["fr", "🇫🇷"], ["en", "🇬🇧"], ["de", "🇩🇪"], ["es", "🇪🇸"]];
+const speedLabel = (v: number) => (v === 1 ? "1×" : `${v.toFixed(1)}×`);
 
-function intensityKeyboard(current?: number, base?: InlineKeyboard): InlineKeyboard {
+function intensityKeyboard(current?: number, base?: InlineKeyboard, speed = 1, lang: VoiceLangPref = "auto"): InlineKeyboard {
   const kb = base ?? new InlineKeyboard();
-  for (const level of Object.keys(INTENSITY_LEVELS).map(Number)) {
-    kb.text(`${level === current ? "✅" : ""}${LEVEL_ICONS[level] ?? level}`, `level:${level}`);
-  }
+  for (const [level, label] of MOODS) kb.text(`${level === current ? "✅ " : ""}${label}`, `level:${level}`);
+  kb.row();
+  for (const v of SPEEDS) kb.text(`${Math.abs(v - speed) < 0.01 ? "✅" : ""}${v < 1 ? "🐢" : v > 1 ? "🐇" : ""}${speedLabel(v)}`, `spd:${v}`);
+  kb.row();
+  for (const [code, label] of LANGS) kb.text(`${code === lang ? "✅" : ""}${label}`, `vlang:${code}`);
   return kb;
+}
+
+/** Clavier d'options avec les réglages actuels de l'opérateur */
+async function optionsKeyboard(userId: number, level?: number): Promise<InlineKeyboard> {
+  const [lvl, speed, lang] = await Promise.all([
+    level !== undefined ? Promise.resolve(level) : getIntensity(userId).catch(() => null),
+    getSpeed(userId).catch(() => 1),
+    getVoiceLang(userId).catch(() => "auto" as VoiceLangPref),
+  ]);
+  return intensityKeyboard(lvl ?? DEFAULT_INTENSITY, undefined, speed, lang);
 }
 
 // ---------- Clavier sous un vocal (minimaliste) ----------
@@ -162,8 +196,8 @@ const EMOTIONS: Record<string, { label: string; ask: string }> = {
 };
 
 function voiceKeyboard(videoToken: string, intensity?: number): InlineKeyboard {
-  const kb = new InlineKeyboard().text("🔁 Redo", `redo:${videoToken}`).row();
-  for (const [lvl, label] of [[1, "🌶 Seductive"], [2, "🌶🌶 Hardcore"]] as const) {
+  const kb = new InlineKeyboard().text("🔁 Redo", `redo:${videoToken}`).text("🎲 3 takes", `take3:${videoToken}`).row();
+  for (const [lvl, label] of MOODS) {
     kb.text(`${lvl === intensity ? "✅ " : ""}${label}`, `lvlre:${videoToken}:${lvl}`);
   }
   kb.row();
@@ -615,15 +649,37 @@ async function generateAndReply(
     await ctx.replyWithChatAction("record_voice").catch(() => {});
     // Le texte est lu TEL QUEL (la traduction auto EN→FR a été retirée :
     // pour une voix 🇫🇷, écrire directement en français).
-    const spoken = text;
+    // Réglages de l'opérateur (comme Reach) : vitesse et langue du vocal
+    const [speed, langPref] = await Promise.all([
+      getSpeed(userId).catch(() => 1),
+      getVoiceLang(userId).catch(() => "auto" as VoiceLangPref),
+    ]);
+    // Langue choisie (drapeau) : le texte est traduit avant la voix ; une mise en scène déjà écrite n'est pas traduite
+    let spoken = text;
+    if (langPref !== "auto" && !/\[[^\]\n]{2,60}\]|<(whisper|soft|emphasis|forceful)>/i.test(text)) {
+      try {
+        spoken = await translateForVoice(text, langPref);
+      } catch (err) {
+        console.error("Traduction du vocal échouée:", err);
+        await clearWait();
+        await ctx
+          .reply(
+            `❌ Couldn't translate into ${LANGS.find(([c]) => c === langPref)?.[1] ?? langPref} (${err instanceof TranslateError && err.reason === "no_key" ? "no AI key" : "AI unavailable"}). Write it directly in that language, or pick ✍️ As typed in /options.`,
+            { reply_parameters: { message_id: messageId, allow_sending_without_reply: true } }
+          )
+          .catch(() => {});
+        return;
+      }
+    }
+    const directLang = langPref === "auto" ? model.lang : langPref === "es" ? "en" : langPref;
     // UNE version, mise en scène soignée (directions Drama 3 + sons + balises)
-    const finalText = await enrichWithEmotionTags(spoken, intensity, false, undefined, model.lang);
+    const finalText = await enrichWithEmotionTags(spoken, intensity, false, undefined, directLang);
     // Modèle le plus naturel (Drama 3) ; repli sur le modèle standard s'il échoue
     const tts = (t: string) =>
-      generateVoice(t, model.referenceId, { model: VOICE_NOTE_MODEL, temperature: 1, top_p: 0.95, speed: 1 }).catch(
+      generateVoice(t, model.referenceId, { model: VOICE_NOTE_MODEL, temperature: 1, top_p: 0.95, speed }).catch(
         (err) => {
           console.error("Drama 3 échoué, repli s2.1-pro:", err);
-          return generateVoice(t, model.referenceId);
+          return generateVoice(t, model.referenceId, speed !== 1 ? { speed } : undefined);
         }
       );
     let audio = await tts(finalText);
@@ -640,7 +696,7 @@ async function generateAndReply(
       if (sec2 && sec2 < sec) audio = retry;
     }
     // Légende = aperçu visuel de la mise en scène (le chatter garde l'œil)
-    const head = `<b>${model.name}</b>${partLabel ? ` · ${partLabel}` : ""} · ${LEVEL_ICONS[intensity] ?? ""}`;
+    const head = `<b>${model.name}</b>${partLabel ? ` · ${partLabel}` : ""} · ${LEVEL_ICONS[intensity] ?? ""}${speed !== 1 ? ` · ${speedLabel(speed)}` : ""}${langPref !== "auto" ? ` · ${LANGS.find(([c]) => c === langPref)?.[1] ?? ""}` : ""}`;
     const view = directionView(finalText);
     const caption = visibleLength(view) <= 950 ? `${head}\n\n${view}` : head;
     const videoToken = newVideoToken();
@@ -669,7 +725,7 @@ async function generateAndReply(
     ]);
     const fileId = sent.audio?.file_id;
     if (fileId) {
-      await setVideoSource(videoToken, { f: fileId, m: model.key, t: spoken, d: finalText }).catch(
+      await setVideoSource(videoToken, { f: fileId, m: model.key, t: text, d: finalText }).catch(
         (err) => console.error("Source vidéo non enregistrée:", err)
       );
     }
@@ -753,14 +809,32 @@ function createBot(): Bot {
     );
   });
 
-  bot.command(["level", "niveau"], async (ctx) => {
-    const current =
-      (await getIntensity(ctx.from!.id).catch(() => null)) ?? DEFAULT_INTENSITY;
-    const label =
-      INTENSITY_LEVELS[current]?.label ??
-      INTENSITY_LEVELS[DEFAULT_INTENSITY].label;
-    await ctx.reply(`🌡️ Intensity: ${label}`, { reply_markup: intensityKeyboard(current) });
+  bot.command(["level", "niveau", "options"], async (ctx) => {
+    await ctx.reply("⚙️ Tone · speed · language for your next voice notes 👇", {
+      reply_markup: await optionsKeyboard(ctx.from!.id),
+    });
   });
+
+  // ⚙️ Vitesse et langue (mêmes options que Reach) : appliquées aux prochains vocaux
+  bot.callbackQuery(/^spd:([0-9.]+)$/, async (ctx) => {
+    const v = clampSpeed(ctx.match[1]);
+    await setSpeed(ctx.from.id, v);
+    await ctx.answerCallbackQuery({ text: `Speed ${speedLabel(v)} — applies to your next voice notes` });
+    await ctx.editMessageReplyMarkup({ reply_markup: await optionsKeyboard(ctx.from.id) }).catch(() => {});
+  });
+  bot.callbackQuery(/^vlang:([a-z]+)$/, async (ctx) => {
+    const l = ctx.match[1];
+    if (!isVoiceLangPref(l)) {
+      await ctx.answerCallbackQuery({ text: "Unknown language." });
+      return;
+    }
+    await setVoiceLang(ctx.from.id, l);
+    await ctx.answerCallbackQuery({
+      text: l === "auto" ? "Read as typed" : `${LANGS.find(([c]) => c === l)?.[1]} — your text is translated before the voice`,
+    });
+    await ctx.editMessageReplyMarkup({ reply_markup: await optionsKeyboard(ctx.from.id) }).catch(() => {});
+  });
+  bot.callbackQuery("noop", (ctx) => ctx.answerCallbackQuery());
 
   bot.command(["help", "aide"], async (ctx) => {
     await ctx.reply(
@@ -771,7 +845,9 @@ function createBot(): Bot {
         "Under the voice note:\n" +
         "🔁 new take · 🎭 copy / edit the acting\n" +
         "Caption: 🎬 acting · 💨 breath · 😄 laugh · 🥵 moan · 😩 scream · ⏸ pause · 🤫 whisper\n" +
-        "🌶 = seductive · 🌶🌶 = hardcore (moans, screams)\n\n" +
+        "Tone: 😏 seductive · 🥵 horny · 🔥 hardcore (moans, never crying or screaming)\n" +
+        "/options → tone, speed (🐢 0.8× to 🐇 1.2×) and language (🇫🇷 🇬🇧 🇩🇪 🇪🇸: I translate your text)\n" +
+        "🎲 3 takes under a voice note → 3 versions, keep the best\n\n" +
         "🎭 The acting is added automatically. To do it yourself, write it like this:\n" +
         "[smiling, a bit shy] Coucou toi… [soft breath] tu m'as manqué. <whisper>Viens.</whisper>\n\n" +
         "💰 /ppv Julien → free preview + PPV with his name"
@@ -861,7 +937,7 @@ function createBot(): Bot {
       .editMessageReplyMarkup({
         reply_markup: videoData
           ? voiceKeyboard(videoData.slice(videoData.indexOf(":") + 1), level)
-          : intensityKeyboard(level),
+          : await optionsKeyboard(ctx.from.id, level),
       })
       .catch(() => {});
   });
@@ -879,8 +955,9 @@ function createBot(): Bot {
       (await getIntensity(ctx.from.id).catch(() => null)) ?? DEFAULT_INTENSITY;
     await ctx
       .editMessageText(
-        `✅ ${modelLabel(model)} — send your text ${{ fr: "in FRENCH 🇫🇷", en: "in ENGLISH 🇺🇸", de: "in GERMAN 🇩🇪" }[model.lang]}.`,
-        { reply_markup: intensityKeyboard(currentLevel) }
+        `✅ ${modelLabel(model)} — send your text ${{ fr: "in FRENCH 🇫🇷", en: "in ENGLISH 🇺🇸", de: "in GERMAN 🇩🇪" }[model.lang]} (or pick a language below: I translate).\n\n` +
+          "Tone · speed · language for your next voice notes 👇",
+        { reply_markup: await optionsKeyboard(ctx.from.id, currentLevel) }
       )
       .catch(() => {});
   });
@@ -1355,7 +1432,7 @@ function createBot(): Bot {
     }
 
     if (text.startsWith("/")) {
-      await ctx.reply("Unknown command. Use /voice, /ppv, /level, /help or /stats.");
+      await ctx.reply("Unknown command. Use /voice, /options, /ppv, /help or /stats.");
       return;
     }
 
@@ -1477,7 +1554,7 @@ function createBot(): Bot {
   });
 
   // 🌶 / 🌶🌶 sous un vocal : change l'intensité ET refait le vocal
-  bot.callbackQuery(/^lvlre:([a-z0-9]{6,32}):([12])$/, async (ctx) => {
+  bot.callbackQuery(/^lvlre:([a-z0-9]{6,32}):([123])$/, async (ctx) => {
     const src = await getVideoSource(ctx.match[1]).catch(() => null);
     const model = src ? modelByKey(src.m) : undefined;
     if (!src?.t || !model) {
@@ -1486,9 +1563,26 @@ function createBot(): Bot {
     }
     const level = Number(ctx.match[2]);
     await setIntensity(ctx.from.id, level);
-    await ctx.answerCallbackQuery({ text: level === 2 ? "🌶🌶" : "🌶" });
+    await ctx.answerCallbackQuery({ text: MOODS.find(([l]) => l === level)?.[1] ?? "" });
     const replyTo = ctx.callbackQuery.message?.message_id ?? 0;
     waitUntil(generateAndReply(ctx, model, src.t, replyTo, ctx.from.id, level));
+  });
+
+  // 🎲 3 prises du même texte (comme Reach) : on garde celle qu'on préfère
+  bot.callbackQuery(/^take3:([a-z0-9]{6,32})$/, async (ctx) => {
+    const src = await getVideoSource(ctx.match[1]).catch(() => null);
+    const model = src ? modelByKey(src.m) : undefined;
+    if (!src?.t || !model) {
+      await ctx.answerCallbackQuery({ text: "Too old — send the text again." });
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: "🎲 Making 3 takes…" });
+    const level = (await getIntensity(ctx.from.id).catch(() => null)) ?? DEFAULT_INTENSITY;
+    const replyTo = ctx.callbackQuery.message?.message_id ?? 0;
+    const text = src.t;
+    waitUntil(
+      Promise.all([1, 2, 3].map((i) => generateAndReply(ctx, model, text, replyTo, ctx.from.id, level, `🎲 take ${i}/3`))).then(() => {})
+    );
   });
 
   // 😏 🤫 😄 🥵 : retouche d'émotion en un clic (même texte, nouvelle mise en scène)

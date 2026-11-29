@@ -50,8 +50,33 @@ export async function setSelectedModel(
 /** Niveau d'intensité (0-3) choisi par un opérateur via /niveau */
 export async function getIntensity(userId: number): Promise<number | null> {
   const v = await getRedis().get<number | string>(`intensity:${userId}`);
-  // 2 niveaux seulement : 🌶 (1) et 🌶🌶 (2) — les anciens 0 / 3 y sont ramenés
-  return v === null || v === undefined ? null : Number(v) >= 2 ? 2 : 1;
+  // 3 tons comme Reach : 1 = 😏 Séducteur, 3 = 🥵 Horny, 2 = 🔥 Hardcore (les anciens 0 → 1)
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return n === 3 ? 3 : n >= 2 ? 2 : 1;
+}
+
+/** Vitesse de la voix (Fish prosody.speed) choisie par un opérateur : 0,7 à 1,4 comme Reach ; 1 = naturelle. */
+export const clampSpeed = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(1.4, Math.max(0.7, Math.round(n * 20) / 20)) : 1;
+};
+export async function getSpeed(userId: number): Promise<number> {
+  return clampSpeed((await getRedis().get<number | string>(`speed:${userId}`)) ?? 1);
+}
+export async function setSpeed(userId: number, speed: number): Promise<void> {
+  await getRedis().set(`speed:${userId}`, clampSpeed(speed));
+}
+
+/** Langue du vocal choisie par un opérateur (comme le drapeau de Reach) : « auto » = le texte est lu tel qu'écrit. */
+export type VoiceLangPref = "auto" | "fr" | "en" | "de" | "es";
+export const isVoiceLangPref = (s: unknown): s is VoiceLangPref => s === "auto" || s === "fr" || s === "en" || s === "de" || s === "es";
+export async function getVoiceLang(userId: number): Promise<VoiceLangPref> {
+  const v = await getRedis().get<string>(`vlang:${userId}`);
+  return isVoiceLangPref(v) ? v : "auto";
+}
+export async function setVoiceLang(userId: number, lang: VoiceLangPref): Promise<void> {
+  await getRedis().set(`vlang:${userId}`, lang);
 }
 
 export async function setIntensity(

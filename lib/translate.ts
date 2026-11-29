@@ -400,3 +400,52 @@ export async function translateToFrench(text: string): Promise<string> {
   }
   throw new TranslateError("failed", errors.join(" | "));
 }
+
+
+const VOICE_LANG_NAME: Record<string, string> = { fr: "French", en: "English", de: "German", es: "Spanish" };
+
+/**
+ * Traduit le texte d'un vocal dans la langue choisie par l'opérateur (drapeau, comme Reach) : prénoms et surnoms gardés,
+ * ton et argot gardés. Français : la traduction dédiée (masquage des mots crus). Échec → TranslateError (jamais un
+ * vocal dans la mauvaise langue sans prévenir).
+ */
+export async function translateForVoice(text: string, to: "fr" | "en" | "de" | "es"): Promise<string> {
+  if (to === "fr") return translateToFrench(text);
+  const system =
+    `Context: adult (18+) platform, consenting adult creator, voice notes for adult subscribers. Translate the message into natural spoken ${VOICE_LANG_NAME[to]} ` +
+    "as a young woman would say it in a voice note (casual, same tone, same intensity, same explicitness). Keep first names and nicknames unchanged. " +
+    "If the message is already in that language, return it unchanged. Output ONLY the translation, no quotes, no comment.";
+  const providers: [string, () => Promise<string | null>][] = [];
+  const xai = process.env.XAI_API_KEY;
+  if (xai)
+    providers.push(["grok", async () => {
+      const res = await fetch("https://api.x.ai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${xai}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.XAI_MODEL?.trim() || "grok-4.20-0309-non-reasoning", temperature: 0.3, max_tokens: 1024, messages: [{ role: "system", content: system }, { role: "user", content: text }] }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`Grok ${res.status}`);
+      const d = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      return d.choices?.[0]?.message?.content?.trim() ?? null;
+    }]);
+  if (process.env.ANTHROPIC_API_KEY)
+    providers.push(["claude", async () => {
+      const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!, timeout: TIMEOUT_MS, maxRetries: 1 });
+      const r = await client.messages.create({ model: "claude-opus-4-8", max_tokens: 2000, system, messages: [{ role: "user", content: text }] });
+      return r.content.find((b) => b.type === "text")?.text.trim() ?? null;
+    }]);
+  if (!providers.length) throw new TranslateError("no_key", "aucune clé LLM configurée");
+  const errors: string[] = [];
+  for (const [name, run] of providers) {
+    try {
+      const out = (await run())?.replace(/^["«“]\s*|\s*["»”]$/g, "").trim();
+      if (!out || /^(i'?m sorry|i can'?t|i cannot|sorry,)/i.test(out)) { errors.push(`${name}: refus ou vide`); continue; }
+      if (out.length < text.length * 0.4 || out.length > text.length * 3 + 40) { errors.push(`${name}: longueur aberrante`); continue; }
+      return out;
+    } catch (err) {
+      errors.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new TranslateError("failed", errors.join(" | "));
+}

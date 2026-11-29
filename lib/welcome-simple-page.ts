@@ -57,7 +57,7 @@ function render(){
   $("#tabs").innerHTML=d.accounts.map(a=>'<button data-k="'+a.key+'" class="'+(a.key===ACCT?"cur":"")+'">'+a.modelName+'<span class="dot '+(a.enabled?"on":"")+'"></span></button>').join("");
   document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{ACCT=b.dataset.k;try{localStorage.setItem("welcomeAccount",ACCT)}catch{}$("#out").innerHTML="";load()});
   const t=$("#toggle");t.textContent=s.enabled?"ON — les nouveaux abonnés reçoivent le vocal":"OFF — rien n'est envoyé";t.style.background=s.enabled?"var(--on)":"var(--off)";
-  $("#state").textContent=s.abEnabled?(d.abCurrent==="v90"?"9 fans sur 10 reçoivent le vocal, 1 sur 10 rien (pour mesurer).":"Test A/B en cours."):"Tous les nouveaux abonnés reçoivent le vocal.";
+  $("#state").textContent=s.abEnabled?(d.abCurrent==="v80"?"8 fans sur 10 : vocal avec prénom + photo · 2 sur 10 : texte + photo (sans relance Netflix).":d.abCurrent==="v90"?"9 fans sur 10 reçoivent le vocal, 1 sur 10 rien (pour mesurer).":"Test A/B en cours."):"Tous les nouveaux abonnés reçoivent le vocal.";
   const ab=d.ab;
   $("#ab").textContent=!ab||!(ab.voice.done+ab.none.done)?"Pas encore de données.":"Ont répondu : "+pct(ab.voice.rate)+" avec vocal ("+ab.voice.done+" fans) contre "+pct(ab.none.rate)+" sans ("+ab.none.done+" fans)."+(ab.significant?" Écart fiable.":" Pas encore assez de fans pour conclure.");
   $("#cred").textContent=d.credits?d.credits.today+" / "+d.credits.cap:"–";

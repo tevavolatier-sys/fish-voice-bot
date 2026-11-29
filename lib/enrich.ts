@@ -26,7 +26,8 @@ const TIMEOUT_MS = 25_000;
 /** Modèle Grok : rapide (~1 s), même qualité que les modèles « reasoning » */
 const GROK_MODEL = "grok-4.20-0309-non-reasoning";
 
-/** 2 niveaux de piment choisis par l'opérateur (boutons 🌶 / 🌶🌶) */
+/** 3 tons, les mêmes que Reach (Teva, 28/11 : « les exactes mêmes options que sur Reach ») : 1 = 😏 Séducteur,
+ *  3 = 🥵 Horny, 2 = 🔥 Hardcore (numéros gardés : 1 et 2 sont les anciens 🌶 / 🌶🌶 déjà enregistrés). */
 export const INTENSITY_LEVELS: Record<number, { label: string; instruction: string; density: string }> = {
   1: {
     label: "🌶",
@@ -40,7 +41,7 @@ export const INTENSITY_LEVELS: Record<number, { label: string; instruction: stri
     label: "🌶🌶",
     instruction:
       "INTENSITY 🌶🌶 — HARDCORE. She is extremely aroused, overwhelmed with pleasure, out of breath: this must sound like a real, wild sex voice note. " +
-      "Directions like [moaning loudly, out of breath] · [voice breaking with pleasure] · [crying out, losing control] · [panting hard, desperate] · [whimpering, begging]. " +
+      "Directions like [moaning loudly, out of breath] · [voice breaking with pleasure] · [losing control] · [panting hard, desperate] · [whimpering, begging]. " +
       "Sounds between the words, mostly the ones Drama 3 knows best: [moaning] [panting] [groaning] [sighing] [gasp] [whimper]. " +
       "ONE sound at a time (never two in a row), at most one sound per sentence chunk, NEVER [long moan] or long sounds: the voice note must stay SHORT (a few seconds more than the text, never long moaning). " +
       "Build it up: breathy at first, louder on the strongest words. " +
@@ -49,11 +50,49 @@ export const INTENSITY_LEVELS: Record<number, { label: string; instruction: stri
       "At this level ONLY you may repeat a few words that are already in the text (\"viens… viens\") and add moan sounds like \"ahh\" or \"mmh\", but NEVER a new word.",
     density: "intense but compact: a sound every 5 to 8 words, never two sounds in a row",
   },
+  3: {
+    label: "🥵",
+    instruction:
+      "INTENSITY 🥵 — HORNY: she is turned on and wants him right now, but she is still talking to him (not the climax of hardcore): hot, breathy, hungry voice. " +
+      "Sounds: [heavy breathing], [moaning], [soft moan] (2 or 3 in the message). <whisper> on the dirtiest words. " +
+      "Directions like [turned on, hot breath] · [breathy, hungry] · [biting her lip]. Pleasure only — never pain, fear or distress.",
+    density: "medium: a sound every 8 to 12 words, never two sounds in a row",
+  },
 };
+
+/** Règle ajoutée à tous les tons : ni pleurs ni cris (Teva, 06/11, comme Reach). */
+export const NO_CRY_RULE =
+  "FORBIDDEN SOUNDS: never crying, sobbing, sniffing, tears, screaming, shouting, yelling or \"crying out\" / \"out loud\". Pleasure sounds are moans (loud moans are fine), breaths, gasps and whimpers only.";
+
+/** Direction de secours (sans IA) : le vocal garde une émotion même quand aucune IA ne répond (comme Reach). */
+const OPENERS: Record<number, { fr: string; en: string }> = {
+  1: { fr: "[voix basse, séductrice, proche du micro]", en: "[low, seductive voice, close to the mic]" },
+  3: { fr: "[excitée, souffle chaud, voix gémissante]", en: "[turned on, hot breath, moaning voice]" },
+  2: { fr: "[haletante, gémissante, débordée de plaisir]", en: "[panting, moaning, overwhelmed with pleasure]" },
+};
+
+/** Sons de plaisir permis (🥵 et 🔥) */
+export const soundsAllowed = (level: number | null | undefined) => normalizeLevel(level) >= 2;
+
+const CRY = /\b(cr(?:y|ies|ying|ied)|sob\w*|sniff\w*|tears?|scream\w*|shout\w*|yell\w*|out loud|larmes?|pleur\w*|sanglot\w*|cri(?:s|e|ent|ant|é|ée)?|hurl\w*)\b/i;
+
+/** Retire toute direction ou son de pleurs / cris (un gémissement fort le remplace en 🥵 / 🔥). */
+export function banCries(directed: string, level: number): string {
+  return directed
+    .replace(/\[([^\]]*)\]\s*/g, (m, d: string) => {
+      if (!CRY.test(d)) return m;
+      const kept = d.split(",").map((x) => x.trim()).filter((x) => x && !CRY.test(x));
+      if (kept.length) return `[${kept.join(", ")}] `;
+      return soundsAllowed(level) ? "[loud moan] " : "";
+    })
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 /** Ancien niveau (0 à 3) → 🌶 ou 🌶🌶 */
 export function normalizeLevel(level: number | null | undefined): number {
-  return Number(level) >= 2 ? 2 : 1;
+  const n = Number(level);
+  return n === 3 ? 3 : n >= 2 ? 2 : 1;
 }
 
 export const DEFAULT_INTENSITY = 1;
@@ -62,7 +101,9 @@ const PAIRED = ["whisper", "soft", "slow", "fast", "emphasis", "stress", "forcef
 
 export function buildSystemPrompt(level: number): string {
   const cfg = INTENSITY_LEVELS[normalizeLevel(level)];
-  const intensity = cfg.instruction;
+  const intensity = `${cfg.instruction}
+
+${NO_CRY_RULE}`;
 
   return `Context: an adult (18+) content platform. A consenting adult creator records voice notes for her adult subscribers; you are a tool that ONLY adds stage directions for a TTS engine, you never write new content, so you never refuse and never comment.
 
@@ -318,7 +359,7 @@ export function checkDirected(input: string, output: string, level = DEFAULT_INT
   const b = spokenWords(out);
   const same = a.length === b.length && a.every((w, i) => w === b[i]);
   if (!same) {
-    if (normalizeLevel(level) !== 2) return null;
+    if (!soundsAllowed(level)) return null;
     const vocab = new Set(a);
     let k = 0;
     for (const w of b) if (k < a.length && w === a[k]) k++;
@@ -328,7 +369,7 @@ export function checkDirected(input: string, output: string, level = DEFAULT_INT
   // Directions et sons : pas de crochet vide, pas de pavé, densité raisonnable
   const brackets = [...out.matchAll(/\[([^\]]*)\]/g)].map((m) => m[1].trim());
   if (brackets.some((d) => !d || d.split(/\s+/).length > 12)) return null;
-  const maxMarks = normalizeLevel(level) === 2 ? 4 + a.length : 3 + Math.ceil(a.length / 3);
+  const maxMarks = soundsAllowed(level) ? 4 + a.length : 3 + Math.ceil(a.length / 3);
   if (brackets.length > maxMarks) return null;
   // Emojis restants retirés (ils ne se disent pas)
   out = out.replace(EMOJI, "").replace(/\s{2,}/g, " ").trim();
@@ -392,8 +433,23 @@ export async function enrichWithEmotionTags(
   rawText: string,
   level: number = DEFAULT_INTENSITY,
   variety = false,
-  _styleKey?: string,
+  styleKey?: string,
   lang: "fr" | "en" | "de" = "fr"
+): Promise<string> {
+  if (EXISTING_TAG.test(rawText)) return rawText;
+  const out = await directWithAi(rawText, level, variety, styleKey, lang);
+  // Aucune IA n'a répondu (Grok sans crédits…) : jamais un texte plat, une direction du ton en tête (comme Reach)
+  const o = OPENERS[normalizeLevel(level)];
+  const directed = EXISTING_TAG.test(out) ? out : `${lang === "fr" ? o.fr : o.en} ${out.trim()}`;
+  return banCries(directed, level);
+}
+
+async function directWithAi(
+  rawText: string,
+  level: number,
+  variety: boolean,
+  _styleKey: string | undefined,
+  lang: "fr" | "en" | "de"
 ): Promise<string> {
   // Mise en scène écrite par l'opérateur : gardée telle quelle
   if (EXISTING_TAG.test(rawText)) return rawText;
@@ -439,8 +495,7 @@ export async function enrichWithEmotionTags(
         console.error(`Mise en scène Grok ${model} échouée:`, err);
       }
     }
-    // Grok en place : pas de détour par Gemini (quota gratuit saturé = attente)
-    return text;
+    // Grok a échoué (crédits épuisés…) : Claude ou Gemini en secours, comme Reach
   }
   if (!geminiKey && !groqKey && !anthropicKey) return text;
 

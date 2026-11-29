@@ -71,6 +71,7 @@ export class MemRedis {
   }
   async zrange(key: string, a: number, b: number) { const l = this.list(key) as { member: Val }[]; return l.slice(a, b < 0 ? l.length + b + 1 : b + 1).map((x) => x.member); }
   async zcard(key: string) { return this.list(key).length; }
+  async zrem(key: string, ...m: Val[]) { const l = this.list(key) as { member: Val }[]; let n = 0; for (const x of m) { const i = l.findIndex((y) => y.member === x); if (i >= 0) { l.splice(i, 1); n++; } } return n; }
 
   pipeline() {
     const ops: [string, unknown[]][] = [];

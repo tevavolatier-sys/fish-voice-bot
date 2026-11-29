@@ -8,7 +8,8 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { enroll, markSent, type AbTest } from "./ab.js";
+import { enroll, isAbTest, markSent, type AbTest } from "./ab.js";
+import { AFTER_VOICE, runTextWelcome } from "./welcome-seq.js";
 import { getSelfieSettings, makeSelfie } from "./selfie.js";
 import { ADMIN_ID, modelByKey } from "./config.js";
 import { fanFirstName } from "./fan-name.js";
@@ -77,7 +78,7 @@ export async function realAudio(file: string): Promise<Buffer> {
 
 /** Test qui reçoit les nouveaux abonnés maintenant (la bascule programmée s'applique d'elle-même) */
 export function currentAbTest(s: WelcomeSettings, now = Date.now()): AbTest {
-  return s.abSwitchAt && now >= s.abSwitchAt ? "v90" : s.abTest;
+  return s.abTest === "abc" && s.abSwitchAt && now >= s.abSwitchAt ? "v90" : s.abTest;
 }
 
 export const DEFAULT_SETTINGS: WelcomeSettings = {
@@ -159,7 +160,9 @@ export interface WelcomeLog {
   ok: boolean;
   error?: string;
   /** sent = envoyé · late = trop tard, pas envoyé · error = échec · control = sans vocal (test A/B) */
-  status?: "sent" | "late" | "error" | "control";
+  status?: "sent" | "late" | "error" | "control" | "seq";
+  /** Test v80, groupe séquence normale : étapes envoyées tout de suite (les suivantes partent par le cron) */
+  seqSent?: number;
   /** Secondes entre l'abonnement et l'envoi (ou l'abandon) */
   elapsedSec?: number;
   /** Retard du webhook OnlyFansAPI : réception − heure d'abonnement (s) */
@@ -227,7 +230,7 @@ export async function saveWelcomeSettings(s: Partial<WelcomeSettings>, a: OfAcco
     delayMax: Math.max(0, Math.min(30, Number(s.delayMax ?? cur.delayMax) || 0)),
     maxDelaySec: Math.max(10, Math.min(3600, Number(s.maxDelaySec ?? cur.maxDelaySec) || 120)),
     abEnabled: Boolean(s.abEnabled ?? cur.abEnabled),
-    abTest: s.abTest === "v90" || s.abTest === "abc" ? s.abTest : cur.abTest,
+    abTest: isAbTest(s.abTest) ? s.abTest : cur.abTest,
     abSwitchAt: Math.max(0, Number(s.abSwitchAt ?? cur.abSwitchAt) || 0),
     sendMinSec: Math.max(0, Math.min(110, Number(s.sendMinSec ?? cur.sendMinSec) || 0)),
     sendMaxSec: Math.max(0, Math.min(110, Number(s.sendMaxSec ?? cur.sendMaxSec) || 0)),
@@ -584,9 +587,31 @@ export async function handleNewSub(
   const tooLate = () => !opts.force && elapsed() > s.maxDelaySec;
   // Test A/B/C : vocal seul / rien / vocal + selfie. Groupe « rien » → on n'envoie rien (sauf renvoi manuel)
   let withSelfie = true;
+  const test = currentAbTest(s);
   if (s.abEnabled || opts.force) {
-    const group = await enroll(accountId, fanId, since, displayName || username, currentAbTest(s));
-    withSelfie = group === "selfie" || opts.force === true;
+    const group = await enroll(accountId, fanId, since, displayName || username, test);
+    // v80 : pas de selfie, seulement le vocal (Teva, 15/11)
+    withSelfie = test !== "v80" && (group === "selfie" || opts.force === true);
+    if (group === "none" && !opts.force && test === "v80") {
+      // Groupe témoin (Teva, 15/11) : pas de vocal, un texte de bienvenue puis la même photo (la séquence Venuz est en pause)
+      try {
+        log.status = "seq";
+        const lo = Math.min(s.sendMinSec, s.sendMaxSec), hi = Math.max(s.sendMinSec, s.sendMaxSec);
+        const wait = Math.max(0, Math.min(lo + Math.random() * (hi - lo) - elapsed(), s.maxDelaySec - elapsed() - 15));
+        if (elapsed() > s.maxDelaySec) throw new Error(`Trop tard : ${Math.round(elapsed())} s après l'abonnement`);
+        const flo = Math.min(s.followUpMinSec, s.followUpMaxSec), fhi = Math.max(s.followUpMinSec, s.followUpMaxSec);
+        log.seqSent = await runTextWelcome(a, accountId, fanId, wait, flo + Math.random() * (fhi - flo));
+        log.ok = true;
+        await getRedis().set(sentKey, "1");
+      } catch (err) {
+        log.status = "error";
+        log.error = String((err as Error)?.message ?? err).slice(0, 300);
+        await getRedis().del(sentKey);
+        await alertAdmin(`${tagOf(a)}⚠️ Séquence de bienvenue non envoyée (fan ${displayName || username || fanId}) : ${log.error}`);
+      }
+      await addLog(log, a);
+      return;
+    }
     if (group === "none" && !opts.force) {
       log.status = "control";
       log.ok = true;
@@ -639,7 +664,19 @@ export async function handleNewSub(
       const mediaId = await uploadMedia(accountId, mp3!, "voice.mp3");
       await sendChatMessage(accountId, fanId, s.caption, [mediaId]);
       // Relance « Netflix » (vrai vocal de Sienna), 5-6 s après ; un échec ici n'annule pas le 1er vocal
-      if (s.followUpEnabled && !NO_FOLLOWUP.has(a.key)) {
+      // Test v80 : photo sexy (Sienna : vidéo de bienvenue) + petit texte, 5-6 s après le vocal
+      const after = test === "v80" ? AFTER_VOICE[a.key] : undefined;
+      if (after) {
+        try {
+          const flo = Math.min(s.followUpMinSec, s.followUpMaxSec), fhi = Math.max(s.followUpMinSec, s.followUpMaxSec);
+          await new Promise((r) => setTimeout(r, (flo + Math.random() * (fhi - flo)) * 1000));
+          await sendChatMessage(accountId, fanId, after.text, after.media);
+          log.followUp = true;
+        } catch (err) {
+          log.followUpError = String((err as Error)?.message ?? err).slice(0, 200);
+        }
+      }
+      if (s.followUpEnabled && !NO_FOLLOWUP.has(a.key) && test !== "v80") {
         try {
           const flo = Math.min(s.followUpMinSec, s.followUpMaxSec), fhi = Math.max(s.followUpMinSec, s.followUpMaxSec);
           const gap = flo + Math.random() * (fhi - flo);

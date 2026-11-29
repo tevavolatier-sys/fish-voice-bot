@@ -5,7 +5,7 @@
 // POST → actions, protégées par le mot de passe WELCOME_ADMIN_PASSWORD (Vercel)
 import { SIMPLE_PAGE } from "../lib/welcome-simple-page.js";
 import { timingSafeEqual } from "node:crypto";
-import { abReset, abStats, backfillRevenue } from "../lib/ab.js";
+import { abReset, abStats, backfillRevenue, isAbTest } from "../lib/ab.js";
 import { fanFirstName, llmProviders } from "../lib/fan-name.js";
 import { aiProviders, clearHandwriting, getSelfiePhoto, getSelfieSettings, hasHandwriting, hasSelfiePhoto, makeSelfie, saveHandwriting, saveSelfiePhoto, saveSelfieSettings, selfieGuide, selfieMaskPreview, type SelfieSettings } from "../lib/selfie.js";
 import { creditsToday, ensureWebhook, getCreditsCap, getFanSpend, lastCreditsBalance, listWebhooks, requestsThisMonth, setCreditsCap } from "../lib/onlyfans.js";
@@ -82,7 +82,7 @@ export async function POST(req: Request): Promise<Response> {
           lastCreditsBalance().catch(() => null),
         ]);
         const current = currentAbTest(settings);
-        const abView = a.abView === "abc" || a.abView === "v90" ? a.abView : current;
+        const abView = isAbTest(a.abView) ? a.abView : current;
         const ab = settings.accountId ? await abStats(settings.accountId, abView) : null;
         const account = { key: acc.key, modelName: acc.modelName, handle: acc.handle, lang: acc.lang, legacy: acc.legacy, acct: acc.acct };
         const accounts = await Promise.all(ACCOUNTS.map(async (x) => ({ key: x.key, modelName: x.modelName, handle: x.handle, lang: x.lang, enabled: (await getWelcomeSettings(x)).enabled })));
@@ -109,13 +109,13 @@ export async function POST(req: Request): Promise<Response> {
         // CA rétroactif des fans du test, par tranches (une fonction Vercel = 60 s max)
         const s = await getWelcomeSettings(acc);
         if (!s.accountId) throw new Error("compte acct_ manquant");
-        const t = a.abView === "v90" ? "v90" : a.abView === "abc" ? "abc" : currentAbTest(s);
+        const t = isAbTest(a.abView) ? a.abView : currentAbTest(s);
         const r = await backfillRevenue(s.accountId, Number(a.offset) || 0, Math.min(40, Number(a.limit) || 30), (id) => getFanSpend(s.accountId, id), t);
         return Response.json({ ok: true, ...r });
       }
       case "abReset": {
         const s = await getWelcomeSettings(acc);
-        if (s.accountId) await abReset(s.accountId, a.abView === "v90" ? "v90" : a.abView === "abc" ? "abc" : currentAbTest(s));
+        if (s.accountId) await abReset(s.accountId, isAbTest(a.abView) ? a.abView : currentAbTest(s));
         return Response.json({ ok: true });
       }
       case "save":
@@ -387,8 +387,8 @@ body.statsOnly #app > .card:not(#abCard), body.statsOnly #toggle, body.statsOnly
         <label class="switch"><input type="checkbox" id="abEnabled"> <span id="abLabel">Test</span></label></div>
       <div class="row" style="margin:6px 0 4px">
         <label for="abView" style="margin:0">Afficher</label>
-        <select id="abView" style="width:auto"><option value="abc">Test 1 : ⅓ vocal · ⅓ rien · ⅓ selfie</option><option value="v90">Test 2 : 90 % vocal + relance Netflix · 10 % rien</option></select>
-        <span class="hint" id="abCurrent"></span>
+        <select id="abView" style="width:auto"><option value="abc">Test 1 : ⅓ vocal · ⅓ rien · ⅓ selfie</option><option value="v90">Test 2 : 90 % vocal + relance Netflix · 10 % rien</option><option value="v80">Test 3 : 80 % vocal avec prénom + photo · 20 % texte + photo · sans relance Netflix</option></select>
+        <button type="button" id="abUse" class="secondary" style="width:auto">Utiliser ce test pour les nouveaux abonnés</button> <span class="hint" id="abCurrent"></span>
       </div>
       <p class="lead" id="abLead"></p>
       <div class="stats" id="abStats"></div>
@@ -692,18 +692,31 @@ function renderAbChart(daily, two) {
 
 const AB_LEAD = {
   abc: "Trois groupes au hasard (⅓ chacun) : vocal seul, rien, selfie seul (+ son texte). On compare qui a écrit dans les 72 h. Les chatters ne voient rien.",
+  v80: "8 nouveaux abonnés sur 10 reçoivent le vocal avec leur prénom (« {LINE} », ou le vocal « pseudo illisible ») puis, 5-6 s après, une photo sexy (Sienna : sa vidéo de bienvenue) avec un petit texte ; 2 sur 10 pas de vocal : un petit texte « bienvenue sur ma page » propre à chaque créatrice, puis la même photo (la séquence Venuz est en pause). Un seul welcome par abonné. On compare réponses et ventes dans les 72 h, et la LTV.",
   v90: "9 nouveaux abonnés sur 10 reçoivent le vocal de bienvenue (« {LINE} », ou le vocal « pseudo illisible ») puis, 5-6 s après, la relance Netflix ; 1 sur 10 rien (groupe témoin). On compare qui a écrit et ce qu’ils dépensent dans les 72 h.",
+};
+$("#abUse").onclick = async (e) => {
+  const t = $("#abView").value;
+  if (!confirm("Les nouveaux abonnés de " + DATA.account.modelName + " passent sur ce test" + (t === "v80" ? " (sans relance Netflix)" : "") + ". Continuer ?")) return;
+  e.target.disabled = true;
+  try { await call("save", { settings: Object.assign({ abTest: t, abSwitchAt: 0, abEnabled: true }, t === "v80" ? { followUpEnabled: false } : {}) }); load(); }
+  catch (err) { alert(err.message); }
+  e.target.disabled = false;
 };
 function renderAbHeader(d) {
   const s = d.settings;
   if (document.activeElement !== $("#abView")) $("#abView").value = d.abView;
   $("#abLead").textContent = AB_LEAD[d.abView].replace("{LINE}", d.linePreview || "");
   const sw = s.abSwitchAt && d.abCurrent === "abc" ? " · bascule auto vers le test 2 le " + new Date(s.abSwitchAt).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
-  $("#abCurrent").textContent = "Nouveaux abonnés → " + (d.abCurrent === "v90" ? "test 2" : "test 1") + sw;
+  $("#abUse").style.display = d.abView === d.abCurrent ? "none" : "";
+  // Le test des nouveaux abonnés est marqué « en cours », les autres « plus actif » (Teva, 15/11)
+  for (const o of $("#abView").options) { o.textContent = o.textContent.replace(/ — (en cours|plus actif)$/, "") + (o.value === d.abCurrent ? " — en cours" : " — plus actif"); }
+  $("#abCurrent").textContent = "Nouveaux abonnés → " + (d.abCurrent === "v80" ? "test 3" : d.abCurrent === "v90" ? "test 2" : "test 1") + sw;
 }
 
 function renderAb(ab, on, view) {
-  const two = view === "v90"; // test 2 : seulement « vocal + relance » contre « rien »
+  const two = view === "v90" || view === "v80"; // tests 2 et 3 : deux groupes
+  const three = view === "v80";
   $("#abLabel").textContent = on ? "Test A/B : EN COURS" : "Test A/B : arrêté (tout le monde reçoit le vocal)";
   if (!ab) { $("#abStats").innerHTML = ""; $("#abTable").innerHTML = ""; $("#abHint").textContent = "Renseigne le compte acct_… pour démarrer."; return; }
   const v = ab.voice, n = ab.none, sf = ab.selfie;
@@ -712,15 +725,15 @@ function renderAb(ab, on, view) {
   const mins = (m) => m == null ? "–" : m < 60 ? Math.round(m) + " min" : m < 1440 ? (m / 60).toFixed(1).replace(".0", "") + " h" : (m / 1440).toFixed(1).replace(".0", "") + " j";
   const conf = ab.confidence == null ? null : Math.round(ab.confidence * 100);
   $("#abStats").innerHTML =
-    '<div class="stat ok"><b>' + pct(v.rate ?? v.soFar) + '</b><span>répondent AVEC ' + (two ? "vocal + relance" : "vocal") + ' ' + (v.rate == null && v.soFar != null ? ' <i>(provisoire)</i>' : '') + '</span></div>' +
-    '<div class="stat"><b>' + pct(n.rate ?? n.soFar) + '</b><span>répondent SANS rien' + (n.rate == null && n.soFar != null ? ' <i>(provisoire)</i>' : '') + '</span></div>' +
+    '<div class="stat ok"><b>' + pct(v.rate ?? v.soFar) + '</b><span>répondent AVEC ' + (three ? "vocal avec prénom" : two ? "vocal + relance" : "vocal") + ' ' + (v.rate == null && v.soFar != null ? ' <i>(provisoire)</i>' : '') + '</span></div>' +
+    '<div class="stat"><b>' + pct(n.rate ?? n.soFar) + '</b><span>répondent ' + (three ? "avec le TEXTE sans vocal" : "SANS rien") + (n.rate == null && n.soFar != null ? ' <i>(provisoire)</i>' : '') + '</span></div>' +
     (two ? "" : '<div class="stat ok"><b>' + pct(sf.rate ?? sf.soFar) + '</b><span>répondent avec SELFIE seul' + (sf.rate == null && sf.soFar != null ? ' <i>(provisoire)</i>' : '') + '</span></div>') +
     (() => { const d = ab.diffPts != null ? ab.diffPts : (v.soFar != null && n.soFar != null ? (v.soFar - n.soFar) * 100 : null); const prov = ab.diffPts == null && d != null;
       return '<div class="stat ' + (d > 0 ? "ok" : d < 0 ? "ko" : "") + '"><b>' + (d == null ? "–" : sign(Math.round(d)) + " pts") + '</b><span>écart' + (ab.ratio ? " (×" + ab.ratio.toFixed(1).replace(".0", "") + ")" : "") + (prov ? " <i>(provisoire)</i>" : "") + '</span></div>'; })() +
     '<div class="stat ' + (conf >= 95 ? "ok" : conf >= 80 ? "warn" : "") + '"><b>' + (conf == null ? "–" : conf + " %") + '</b><span>confiance que l’écart est réel<div class="bar"><div style="width:' + (conf || 0) + '%;background:' + (conf >= 95 ? "var(--ok)" : "var(--warn)") + '"></div></div></span></div>';
   const row = (label, a, b, c = "") => "<tr><td>" + label + "</td><td>" + a + "</td><td>" + b + "</td>" + (two ? "" : "<td>" + c + "</td>") + "</tr>";
   const share = (k, g) => g.done ? "<b>" + g[k] + "</b> <span class=hint>(" + Math.round(g[k] / g.done * 100) + " %)</span>" : "–";
-  $("#abTable").innerHTML = "<thead><tr><th></th>" + (two ? "<th>🎙️ Vocal + relance Netflix (90 %)</th><th>🚫 Rien (10 %)</th>" : "<th>🎙️ Vocal seul</th><th>🚫 Rien</th><th>🖼️ Selfie seul</th>") + "</tr></thead><tbody>" +
+  $("#abTable").innerHTML = "<thead><tr><th></th>" + (three ? "<th>🎙️ Vocal avec prénom (80 %)</th><th>💬 Texte sans vocal (20 %)</th>" : two ? "<th>🎙️ Vocal + relance Netflix (90 %)</th><th>🚫 Rien (10 %)</th>" : "<th>🎙️ Vocal seul</th><th>🚫 Rien</th><th>🖼️ Selfie seul</th>") + "</tr></thead><tbody>" +
     row("Fans terminés (72 h passées)", "<b>" + v.done + "</b>", "<b>" + n.done + "</b>", "<b>" + sf.done + "</b>") +
     row("Ont répondu", share("replied", v), share("replied", n), share("replied", sf)) +
     row("… en moins d’1 h", share("within1h", v), share("within1h", n), share("within1h", sf)) +
