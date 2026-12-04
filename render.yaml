@@ -1,0 +1,14 @@
+# Hébergement gratuit Render (remplace Vercel). Les clés se mettent dans
+# Render → fish-voice-bot → Environment (jamais dans ce fichier).
+services:
+  - type: web
+    name: fish-voice-bot
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install
+    startCommand: npx -y tsx@4 server.ts
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
